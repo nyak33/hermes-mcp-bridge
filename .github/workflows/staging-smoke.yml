@@ -1,0 +1,29 @@
+name: Disposable Docker staging smoke test
+on:
+  pull_request:
+  push:
+    branches: [main, m1-prototype]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  staging:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install 'httpx==0.28.1'
+      - run: python -m bridge.staging init --directory deploy/runtime
+      - run: docker compose --env-file deploy/runtime/compose.env -f deploy/compose.yaml up -d --build --wait --wait-timeout 150
+      - run: python -m deploy.smoke --phase create
+      - run: docker compose --env-file deploy/runtime/compose.env -f deploy/compose.yaml down
+      - run: docker compose --env-file deploy/runtime/compose.env -f deploy/compose.yaml up -d --wait --wait-timeout 150
+      - run: python -m deploy.smoke --phase recover
+      - if: always()
+        run: |
+          if test -f deploy/runtime/compose.env; then
+            docker compose --env-file deploy/runtime/compose.env -f deploy/compose.yaml down -v
+          fi
