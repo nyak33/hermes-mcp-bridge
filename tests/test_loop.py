@@ -250,3 +250,40 @@ def test_mcp_protocol_to_postgres_controller_and_simulated_worker(setup):
             result = await unauthorized.call_tool("get_report",{"job_id":job})
             assert result.isError
     asyncio.run(exercise())
+
+
+def test_server_heartbeat_and_scoped_registry(setup):
+    c, dsn, _, _, owner, other, worker, worker2 = setup
+    assert c.get("/servers",headers=owner).json()["servers"][0]["status"] == "offline"
+    assert c.post("/worker/heartbeat",headers=worker).status_code == 200
+    visible = c.get("/servers",headers=owner).json()["servers"]
+    assert [(s["server"],s["status"]) for s in visible] == [("s1","online")]
+    assert c.get("/servers",headers=other).json()["servers"][0]["status"] == "offline"
+    assert c.post("/worker/heartbeat",headers=owner).status_code == 403
+    with psycopg.connect(dsn) as db:
+        db.execute("UPDATE servers SET last_seen=now()-interval '5 minutes' WHERE server='s1'")
+    assert c.get("/servers",headers=owner).json()["servers"][0]["status"] == "offline"
+
+
+def test_disabled_server_revokes_worker_access_and_survives_restart(setup):
+    c, dsn, projects, grants, owner, other, worker, worker2 = setup
+    job=submit(c,owner,key="running").json()["id"]
+    pending=submit(c,owner,key="queued").json()["id"]
+    work=claim(c,worker).json()
+    assert work["id"]==job
+    assert c.post("/servers/s1/disable",headers=other).status_code == 403
+    assert c.post("/servers/s1/disable",headers=owner).json()["status"]=="disabled"
+    assert status(c,owner,job).json()["state"]=="uncertain"
+    assert status(c,owner,pending).json()["state"]=="queued"
+    assert c.post("/worker/heartbeat",headers=worker).status_code==403
+    assert claim(c,worker).status_code==403
+    assert submit(c,owner,key="new").status_code==409
+    assert c.post(f"/worker/{job}/heartbeat",headers=worker,json={"claim":work["claim"]}).status_code==403
+    assert c.post(f"/worker/{job}/report",headers=worker,json={
+        "claim":work["claim"],"outcome":"succeeded","summary":"late",
+        "evidence":[],"verification":"not_verified"}).status_code==403
+    assert submit(c,other,server="s2").status_code==200
+    assert claim(c,worker2).status_code==200
+    with TestClient(create_app(dsn,projects,grants)) as fresh:
+        assert fresh.get("/servers",headers=owner).json()["servers"][0]["status"]=="disabled"
+        assert claim(fresh,worker).status_code==403
