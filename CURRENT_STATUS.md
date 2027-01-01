@@ -25,3 +25,11 @@ for local simulation, not a production identity system. No claims of production 
 
 ## Next
 Review the draft PR and finish M1's operational demo/acceptance checks before merging. For M2, inspect the actual Hermes version and API capabilities in an authorized test environment. No laptop/VPS access was used.
+
+## M1 review and M2 preflight update
+- Identified and reproduced two project safety gaps: concurrent admissions within one project and new admissions after uncertain execution. GitHub CI run 53122047829: 2 failed (the added regressions), 10 passed.
+- Added project-row transactional admission locking and fail-closed project quarantine after uncertainty. Other projects can continue; reconciliation to clear quarantine remains a future gated operation.
+- Added a strictly loopback, read-only Hermes capability probe. Mock HTTP transport tests: 11 passed locally; no real gateway call made. Capabilities advertised by Hermes are not proof of security enforcement.
+- GitHub Actions run 53122209305, commit e27d64cfe78a6939755d30e2558ce05f4363b578, PostgreSQL 16.16: **23 passed, 1 warning in 1.59s**. This covers 12 database integration tests and 11 probe tests.
+- CI evidence: https://github.com/nyak33/hermes-mcp-bridge/actions/runs/53122209305
+- Live M2 prerequisites: see [M2_INTEGRATION.md](M2_INTEGRATION.md). Await read-only installed gateway capability report. No SSH, real Hermes API, live execution or sudo was used.
