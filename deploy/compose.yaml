@@ -1,0 +1,52 @@
+name: hermes-bridge-staging
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: bridge
+      POSTGRES_DB: bridge
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
+    secrets:
+      - db_password
+    volumes:
+      - bridge_db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD","pg_isready","-U","bridge","-d","bridge"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+    networks: [backend]
+  controller:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    user: "${BRIDGE_UID:?Initialize runtime first}:${BRIDGE_GID:?Initialize runtime first}"
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${BRIDGE_PORT:?Initialize runtime first}:8000"
+    volumes:
+      - ./runtime/controller.json:/run/bridge/controller.json:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz',timeout=3).read()"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+    networks: [backend]
+volumes:
+  bridge_db:
+secrets:
+  db_password:
+    file: ./runtime/postgres_password
+networks:
+  backend:
+    internal: true
