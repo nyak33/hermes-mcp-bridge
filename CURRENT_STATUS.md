@@ -33,3 +33,25 @@ Review the draft PR and finish M1's operational demo/acceptance checks before me
 - GitHub Actions run 53122209305, commit e27d64cfe78a6939755d30e2558ce05f4363b578, PostgreSQL 16.16: **23 passed, 1 warning in 1.59s**. This covers 12 database integration tests and 11 probe tests.
 - CI evidence: https://github.com/nyak33/hermes-mcp-bridge/actions/runs/53122209305
 - Live M2 prerequisites: see [M2_INTEGRATION.md](M2_INTEGRATION.md). Await read-only installed gateway capability report. No SSH, real Hermes API, live execution or sudo was used.
+
+## M2 mock run adapter checkpoint
+- Implemented explicit project/session binding, durable local admission journal
+  and stable idempotency identity, no automatic replay, run/session identity
+  checks, safe stop semantics and fail-closed handling of unknown outcomes.
+  The adapter rejects all non-mock network transports and never automatically
+  approves a pending control.
+- Test-first collection failed before the module existed. Subsequent added
+  regressions reproduced a lost terminal report after restart and malformed
+  gateway status handling; both were fixed.
+- Local mocked adapter + probe: **27 passed**; compilation passed.
+- GitHub Actions run 53123034311, commit 050e03727c162ec50c3b4607754c66f83df87fdf:
+  **39 passed, 1 warning in 1.81s** (12 PostgreSQL integration, 11 capability
+  probe, 16 mock run adapter). Evidence:
+  https://github.com/nyak33/hermes-mcp-bridge/actions/runs/53123034311
+- This is not a live gateway or security acceptance test. The SQLite journal
+  is local worker crash-safety state, not a second central database service.
+  Actual Hermes credentials, API compatibility, execution permissions,
+  controller/worker wiring and real session continuity are unverified.
+- Next: installed gateway read-only report, then test authorized non-root
+  integration. Local MCP tool interface can be developed independently in
+  the meantime. No laptop or VPS access used.
