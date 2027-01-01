@@ -1,0 +1,228 @@
+"""M1 local-only instruction/report controller. No shell or Hermes access."""
+from dataclasses import dataclass
+from secrets import compare_digest, token_urlsafe
+from typing import Annotated, Literal
+from uuid import uuid4
+
+import psycopg
+from fastapi import Depends, FastAPI, Header, HTTPException
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
+
+Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+Instruction = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=10000)]
+Evidence = Annotated[str, StringConstraints(max_length=2000)]
+LEASE_SECONDS = 60
+
+
+@dataclass(frozen=True)
+class Principal:
+    role: Literal["owner", "worker"]
+    scopes: frozenset[tuple[str, str]]
+
+
+class Input(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class JobInput(Input):
+    server: Name
+    project: Name
+    request_key: Name
+    instruction: Instruction
+    deadline_seconds: int = Field(ge=1, le=3600)
+
+
+class ClaimInput(Input):
+    claim: Name
+
+
+class ReportInput(ClaimInput):
+    outcome: Literal["succeeded", "failed", "cancelled"]
+    summary: Instruction
+    evidence: list[Evidence] = Field(max_length=20)
+    verification: Literal["not_verified"]
+
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS projects (
+  server text NOT NULL, project text NOT NULL, PRIMARY KEY(server, project)
+);
+CREATE TABLE IF NOT EXISTS jobs (
+  id text PRIMARY KEY, server text NOT NULL, project text NOT NULL,
+  request_key text NOT NULL, instruction text NOT NULL,
+  deadline_seconds integer NOT NULL CHECK (deadline_seconds BETWEEN 1 AND 3600),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  deadline timestamptz NOT NULL, lease_until timestamptz,
+  state text NOT NULL DEFAULT 'queued' CHECK (state IN (
+    'queued','running','cancel_requested','succeeded','failed','cancelled','expired','uncertain'
+  )),
+  claim text, report jsonb,
+  FOREIGN KEY(server,project) REFERENCES projects(server,project),
+  UNIQUE(server,project,request_key)
+);
+CREATE INDEX IF NOT EXISTS jobs_queue_idx ON jobs(server,state,created_at);
+"""
+
+PUBLIC_FIELDS = ("id", "server", "project", "instruction", "state", "report",
+                 "created_at", "deadline")
+
+
+def public(row):
+    return {key: row[key] for key in PUBLIC_FIELDS}
+
+
+def create_app(dsn: str, projects: list[tuple[str, str]],
+               grants: dict[str, Principal]) -> FastAPI:
+    """Construct a local prototype from explicit, externally provided configuration."""
+    registered = set(projects)
+    if not grants or any(
+        len(token) < 32 or not token.isascii()
+        or p.role not in ("owner", "worker")
+        or not p.scopes or not p.scopes <= registered
+        or (p.role == "worker" and len({s for s, _ in p.scopes}) != 1)
+        for token, p in grants.items()
+    ):
+        raise ValueError("Invalid explicit credentials or project scopes")
+    grants = dict(grants)
+
+    def connect():
+        return psycopg.connect(dsn, row_factory=dict_row)
+
+    with connect() as db:
+        db.execute(SCHEMA)
+        for server, project in projects:
+            db.execute("INSERT INTO projects VALUES (%s,%s) ON CONFLICT DO NOTHING",
+                       (server, project))
+
+    app = FastAPI(title="Hermes MCP Bridge M1 — local prototype",
+                  docs_url=None, redoc_url=None, openapi_url=None)
+
+    def authenticate(authorization: Annotated[str | None, Header()] = None) -> Principal:
+        if authorization and authorization.startswith("Bearer "):
+            given = authorization[7:]
+            if given.isascii():
+                for token, p in grants.items():
+                    if compare_digest(token, given):
+                        return p
+        raise HTTPException(401, "Unauthorized")
+
+    def owner(p: Annotated[Principal, Depends(authenticate)]):
+        if p.role != "owner":
+            raise HTTPException(403, "Owner scope required")
+        return p
+
+    def worker(p: Annotated[Principal, Depends(authenticate)]):
+        if p.role != "worker":
+            raise HTTPException(403, "Worker scope required")
+        return p
+
+    def reconcile(db):
+        db.execute("UPDATE jobs SET state='expired' WHERE state='queued' AND deadline<=clock_timestamp()")
+        db.execute("""UPDATE jobs SET state='uncertain'
+                      WHERE state IN ('running','cancel_requested')
+                      AND (lease_until<=clock_timestamp() OR deadline<=clock_timestamp())""")
+
+    def scoped_row(db, p, job_id, lock=False):
+        row = db.execute("SELECT * FROM jobs WHERE id=%s" + (" FOR UPDATE" if lock else ""),
+                         (job_id,)).fetchone()
+        if not row or (row["server"], row["project"]) not in p.scopes:
+            raise HTTPException(404, "Job not found")
+        return row
+
+    def active_claim(db, p, job_id, claim):
+        row = scoped_row(db, p, job_id, lock=True)
+        if row["state"] not in ("running", "cancel_requested") or row["claim"] != claim:
+            raise HTTPException(409, "Invalid or inactive claim")
+        return row
+
+    @app.get("/projects")
+    def list_projects(p: Annotated[Principal, Depends(owner)]):
+        return [{"server": s, "project": j} for s, j in sorted(p.scopes)]
+
+    @app.post("/jobs")
+    def submit(body: JobInput, p: Annotated[Principal, Depends(owner)]):
+        if (body.server, body.project) not in p.scopes:
+            raise HTTPException(403, "Project not authorized")
+        with connect() as db:
+            row = db.execute("""
+                INSERT INTO jobs (id,server,project,request_key,instruction,deadline_seconds,deadline)
+                VALUES (%s,%s,%s,%s,%s,%s,now()+%s*interval '1 second')
+                ON CONFLICT(server,project,request_key) DO NOTHING RETURNING *
+            """, (uuid4().hex, body.server, body.project, body.request_key,
+                  body.instruction, body.deadline_seconds, body.deadline_seconds)).fetchone()
+            if row is None:
+                row = db.execute("""SELECT * FROM jobs WHERE server=%s
+                       AND project=%s AND request_key=%s""",
+                       (body.server, body.project, body.request_key)).fetchone()
+                if (row["instruction"], row["deadline_seconds"]) != (
+                    body.instruction, body.deadline_seconds
+                ):
+                    raise HTTPException(409, "Idempotency key already used with different payload")
+            return public(row)
+
+    @app.get("/jobs/{job_id}")
+    def inspect_job(job_id: str, p: Annotated[Principal, Depends(owner)]):
+        with connect() as db:
+            reconcile(db)
+            return public(scoped_row(db, p, job_id))
+
+    @app.post("/jobs/{job_id}/cancel")
+    def cancel(job_id: str, p: Annotated[Principal, Depends(owner)]):
+        with connect() as db:
+            reconcile(db)
+            row = scoped_row(db, p, job_id, lock=True)
+            state = {"queued": "cancelled", "running": "cancel_requested"}.get(row["state"])
+            if state:
+                row = db.execute("UPDATE jobs SET state=%s WHERE id=%s RETURNING *",
+                                 (state, job_id)).fetchone()
+            return public(row)
+
+    @app.post("/worker/claim")
+    def claim(p: Annotated[Principal, Depends(worker)]):
+        server = next(iter(p.scopes))[0]
+        project_ids = [project for _, project in p.scopes]
+        with connect() as db:
+            reconcile(db)
+            row = db.execute("""
+                WITH candidate AS (
+                  SELECT id FROM jobs WHERE state='queued' AND deadline>clock_timestamp()
+                  AND server=%s AND project=ANY(%s)
+                  ORDER BY created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
+                )
+                UPDATE jobs SET state='running',claim=%s,
+                  lease_until=LEAST(deadline,clock_timestamp()+%s*interval '1 second')
+                FROM candidate WHERE jobs.id=candidate.id
+                RETURNING jobs.*
+            """, (server, project_ids, token_urlsafe(24), LEASE_SECONDS)).fetchone()
+            return None if not row else {**public(row), "claim": row["claim"]}
+
+    @app.post("/worker/{job_id}/heartbeat")
+    def heartbeat(job_id: str, body: ClaimInput, p: Annotated[Principal, Depends(worker)]):
+        with connect() as db:
+            reconcile(db)
+            row = active_claim(db, p, job_id, body.claim)
+            row = db.execute("""UPDATE jobs SET
+                      lease_until=LEAST(deadline,clock_timestamp()+%s*interval '1 second')
+                      WHERE id=%s AND lease_until>clock_timestamp() AND deadline>clock_timestamp() RETURNING *""",
+                      (LEASE_SECONDS, row["id"])).fetchone()
+            if not row:
+                raise HTTPException(409, "Expired claim")
+            return public(row)
+
+    @app.post("/worker/{job_id}/report")
+    def report(job_id: str, body: ReportInput, p: Annotated[Principal, Depends(worker)]):
+        with connect() as db:
+            reconcile(db)
+            row = active_claim(db, p, job_id, body.claim)
+            if body.outcome == "cancelled" and row["state"] != "cancel_requested":
+                raise HTTPException(409, "Cancellation not requested")
+            row = db.execute("""UPDATE jobs SET state=%s,report=%s
+                        WHERE id=%s AND lease_until>clock_timestamp() AND deadline>clock_timestamp() RETURNING *""",
+                        (body.outcome, Jsonb(body.model_dump(exclude={"claim"})), job_id)).fetchone()
+            if not row:
+                raise HTTPException(409, "Expired claim")
+            return public(row)
+
+    return app
