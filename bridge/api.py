@@ -5,7 +5,7 @@ from typing import Annotated, Literal
 from uuid import uuid4
 
 import psycopg
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
@@ -63,6 +63,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   UNIQUE(server,project,request_key)
 );
 CREATE INDEX IF NOT EXISTS jobs_queue_idx ON jobs(server,state,created_at);
+CREATE INDEX IF NOT EXISTS jobs_history_idx ON jobs(server,project,created_at DESC,id DESC);
 """
 
 PUBLIC_FIELDS = ("id", "server", "project", "instruction", "state", "report",
@@ -161,6 +162,31 @@ def create_app(dsn: str, projects: list[tuple[str, str]],
                 ):
                     raise HTTPException(409, "Idempotency key already used with different payload")
             return public(row)
+
+    @app.get("/jobs")
+    def list_jobs(server: Name, project: Name, p: Annotated[Principal, Depends(owner)],
+                  limit: Annotated[int, Query(ge=1,le=50)]=20,
+                  before_id: Name | None=None):
+        if (server,project) not in p.scopes:
+            raise HTTPException(403,"Project not authorized")
+        with connect() as db:
+            reconcile(db)
+            if before_id is None:
+                rows = db.execute("""SELECT * FROM jobs WHERE server=%s AND project=%s
+                    ORDER BY created_at DESC,id DESC LIMIT %s""",
+                    (server,project,limit+1)).fetchall()
+            else:
+                cursor = scoped_row(db,p,before_id)
+                if (cursor["server"],cursor["project"]) != (server,project):
+                    raise HTTPException(404,"Job not found")
+                rows = db.execute("""SELECT * FROM jobs WHERE server=%s AND project=%s
+                    AND (created_at,id)<(%s,%s)
+                    ORDER BY created_at DESC,id DESC LIMIT %s""",
+                    (server,project,cursor["created_at"],cursor["id"],limit+1)).fetchall()
+            # Leave large report bodies out of history; retrieve individually.
+            return {"jobs":[{k:v for k,v in public(row).items() if k!="report"}
+                            for row in rows[:limit]],
+                    "next_cursor":rows[limit-1]["id"] if len(rows)>limit else None}
 
     @app.get("/jobs/{job_id}")
     def inspect_job(job_id: str, p: Annotated[Principal, Depends(owner)]):
