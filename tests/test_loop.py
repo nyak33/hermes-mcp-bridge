@@ -296,3 +296,62 @@ def test_partial_project_owner_cannot_disable_whole_server(setup):
     with TestClient(create_app(dsn,projects,grants)) as fresh:
         assert fresh.post("/servers/s1/disable",headers={"Authorization":"Bearer "+token}).status_code==403
         assert fresh.post("/worker/heartbeat",headers=worker).status_code==200
+
+
+def admin_client(setup):
+    _, dsn, projects, grants, owner, *_ = setup
+    token = secrets.token_hex(32)
+    grants = {**grants, token: Principal("owner", grants[owner["Authorization"][7:]].scopes,
+                                         enrollment_delegate=owner["Authorization"][7:])}
+    return TestClient(create_app(dsn, projects, grants)), grants, {"Authorization":"Bearer "+token}
+
+
+def test_enrollment_persists_and_delegates_only_to_designated_owner(setup):
+    _, dsn, projects, _, owner, other, worker, _ = setup
+    c, grants, admin = admin_client(setup)
+    payload = {"server":"new-vps","projects":["site","api"]}
+    assert c.post("/admin/servers/enroll",headers=owner,json=payload).status_code==403
+    assert c.post("/admin/servers/enroll",headers=worker,json=payload).status_code==403
+    assert c.post("/admin/servers/enroll",headers=admin,json={"server":"../bad","projects":["site"]}).status_code==422
+    result = c.post("/admin/servers/enroll",headers=admin,json=payload)
+    assert result.status_code==201
+    assert result.headers["cache-control"]=="no-store"
+    token=result.json()["worker_token"]
+    new_worker={"Authorization":"Bearer "+token}
+    assert c.post("/admin/servers/enroll",headers=admin,json=payload).status_code==409
+    assert submit(c,other,server="new-vps",project="site").status_code==403
+    assert submit(c,owner,server="new-vps",project="site").status_code==200
+    assert claim(c,worker).json() is None
+    with TestClient(create_app(dsn,projects,grants)) as fresh:
+        assert run_once(fresh,new_worker)
+        assert fresh.get("/projects",headers=owner).json()[0]=={"server":"new-vps","project":"api"}
+        assert fresh.get("/servers",headers=other).json()["servers"][0]["server"]=="s2"
+    with psycopg.connect(dsn) as db:
+        assert db.execute("SELECT count(*) FROM worker_credentials WHERE token_hash=%s",(token,)).fetchone()[0]==0
+
+
+def test_rotation_revokes_old_key_quarantines_running_and_requires_explicit_reenable(setup):
+    _, dsn, projects, _, owner, other, worker, worker2 = setup
+    c, grants, admin=admin_client(setup)
+    job=submit(c,owner).json()["id"]
+    assert claim(c,worker).json()["id"]==job
+    endpoint="/admin/servers/s1/rotate-worker"
+    assert c.post(endpoint,headers=owner,json={}).status_code==403
+    assert c.post("/admin/servers/s2/rotate-worker",headers=admin,json={}).status_code==403
+    r=c.post(endpoint,headers=admin,json={})
+    assert r.status_code==200 and r.headers["cache-control"]=="no-store"
+    replacement={"Authorization":"Bearer "+r.json()["worker_token"]}
+    assert status(c,owner,job).json()["state"]=="uncertain"
+    assert claim(c,worker).status_code==403
+    assert c.post("/worker/heartbeat",headers=worker2).status_code==200
+    assert submit(c,owner,key="next",project="p2").status_code==200
+    with TestClient(create_app(dsn,projects,grants)) as fresh:
+        assert claim(fresh,worker).status_code==403
+        assert run_once(fresh,replacement)
+        assert fresh.post("/servers/s1/disable",headers=owner).status_code==200
+        assert fresh.post(endpoint,headers=admin,json={}).status_code==409
+        r=fresh.post(endpoint,headers=admin,json={"reenable":True})
+        assert r.status_code==200
+        assert claim(fresh,replacement).status_code==403
+        assert claim(fresh,worker).status_code==403
+        assert fresh.post("/worker/heartbeat",headers={"Authorization":"Bearer "+r.json()["worker_token"]}).status_code==200
