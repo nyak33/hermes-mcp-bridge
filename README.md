@@ -64,8 +64,8 @@ this local prototype.
 
 ## M3 local MCP tool interface
 
-The official MCP Python SDK 1.29 is pinned for the current prototype. Six
-tools are registered: list_projects, submit_instruction, get_job, get_report,
+The official MCP Python SDK 1.29 is pinned for the current prototype. Seven
+tools are registered: list_servers, list_projects, submit_instruction, get_job, get_report,
 list_project_jobs and cancel_job. They use the controller's existing scoped
 owner API. The history endpoint has a bounded cursor and the report tool
 labels worker output untrusted. No worker lease token, raw terminal,
@@ -87,3 +87,15 @@ must be verified separately before enabling the real ChatGPT connection.
 The protocol tests use the SDK's connected in-memory client and server;
 the PostgreSQL round-trip test also exercises the actual controller and
 simulated worker. No actual Hermes dispatch is enabled.
+
+## Server heartbeat and disable
+Workers update their enrolled server heartbeat during claims, progress and
+reports, or through the idle heartbeat endpoint. Owners see scoped server
+status; after 120 seconds without successful contact the server is offline.
+An owner covering all registered projects on that server can disable it via
+the controller's separate administrative API. Disabled servers cannot claim,
+report, heartbeat or receive new jobs; in-flight jobs become uncertain and
+queued jobs remain blocked until expiry or explicit cancellation. Disabling
+does not stop a remote process already running. The status persists through
+controller restart. Re-enrollment/token rotation and reconciliation are
+separate future operations; no automatic re-enable.
