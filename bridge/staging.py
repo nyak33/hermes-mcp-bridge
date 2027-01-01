@@ -47,7 +47,7 @@ def initialize(directory: Path, port: int = 8765) -> Path:
         directory.mkdir(mode=0o700)
     except OSError:
         raise StagingError("Runtime directory already exists or cannot be created; no overwrite") from None
-    owner,worker,db_password = (secrets.token_hex(32) for _ in range(3))
+    owner,worker,admin,db_password = (secrets.token_hex(32) for _ in range(4))
     projects = [["staging-local","simulation"]]
     url=f"http://127.0.0.1:{port}"
     config={
@@ -56,6 +56,7 @@ def initialize(directory: Path, port: int = 8765) -> Path:
         "projects":projects,
         "grants":{
             owner:{"role":"owner","scopes":projects},
+            admin:{"role":"owner","scopes":projects,"enrollment_delegate":owner},
             worker:{"role":"worker","scopes":projects},
         }
     }
@@ -63,6 +64,7 @@ def initialize(directory: Path, port: int = 8765) -> Path:
         for name,payload in {
             "controller.json":config,
             "owner.json":{"mode":"simulation_only","url":url,"token":owner},
+            "admin.json":{"mode":"simulation_only","url":url,"token":admin},
             "worker.json":{"mode":"simulation_only","url":url,"token":worker},
         }.items():
             _write_private(directory/name,json.dumps(payload,indent=2)+"\n")
@@ -90,7 +92,8 @@ def serve(path: Path, container_only: bool):
         raise StagingError("Container-only bind refused outside container")
     cfg=_load(path)
     try:
-        grants={token:Principal(v["role"],frozenset(tuple(x) for x in v["scopes"]))
+        grants={token:Principal(v["role"],frozenset(tuple(x) for x in v["scopes"]),
+                                enrollment_delegate=v.get("enrollment_delegate"))
                 for token,v in cfg["grants"].items()}
         app=create_app(cfg["dsn"],[tuple(x) for x in cfg["projects"]],grants)
     except Exception:
