@@ -81,6 +81,15 @@ def create_mcp(controller_url: str, owner_token: str, *, transport=None) -> Fast
             raise ControllerError("Controller unavailable or response invalid") from None
 
     @mcp.tool(annotations=READ, structured_output=True)
+    async def list_servers() -> dict[str, Any]:
+        """List authorized servers and heartbeat status; not a live execution or security check."""
+        result=await request("GET","/servers")
+        if not isinstance(result,dict) or not isinstance(result.get("servers"),list):
+            raise ControllerError("Invalid server registry response")
+        return {"servers":[{k:x[k] for k in ("server","status","enabled","last_seen") if k in x}
+                           for x in result["servers"]]}
+
+    @mcp.tool(annotations=READ, structured_output=True)
     async def list_projects() -> dict[str, Any]:
         """List only server/project pairs authorized for the current owner."""
         result = await request("GET","/projects")
