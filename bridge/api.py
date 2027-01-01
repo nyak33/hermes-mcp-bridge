@@ -138,6 +138,15 @@ def create_app(dsn: str, projects: list[tuple[str, str]],
             raise HTTPException(409, "Invalid or inactive claim")
         return row
 
+    @app.get("/healthz")
+    def healthz():
+        try:
+            with connect() as db:
+                db.execute("SELECT 1")
+        except psycopg.Error:
+            raise HTTPException(503,"Controller not ready") from None
+        return {"status":"ok"}
+
     @app.get("/projects")
     def list_projects(p: Annotated[Principal, Depends(owner)]):
         return [{"server": s, "project": j} for s, j in sorted(p.scopes)]
