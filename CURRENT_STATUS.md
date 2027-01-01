@@ -77,3 +77,21 @@ Review the draft PR and finish M1's operational demo/acceptance checks before me
 - Next: live gateway capability check and remote OAuth/Streamable HTTP
   integration; see [M3_CONNECTION.md](M3_CONNECTION.md). No public endpoint
   or server changes were made.
+
+## Installed-version compatibility checkpoint
+- Reviewed a supplied read-only staging gateway assessment, summarized without
+  private infrastructure details in [M2_INTEGRATION.md](M2_INTEGRATION.md).
+- Observed release-specific approval/session capability names and finite
+  idempotency metadata; normalized the names and added explicit validated
+  profile routing without default-profile fallback. No native clarification
+  endpoint is assumed for the assessed build.
+- Eight new regression tests initially failed, then passed after the probe
+  changes. Local non-database tests: 43 passed.
+- GitHub Actions run 53124689260, commit eb7df19a98682436a17ba3417a315dac6f62edaa:
+  **57 passed, 2 warnings in 2.39s**, success. Evidence:
+  https://github.com/nyak33/hermes-mcp-bridge/actions/runs/53124689260
+- Gateway is reportedly non-root and loopback-authenticated, but the normal
+  operator identity and broad shared-key profile are not acceptable as the
+  remote execution boundary. Next gate: authorize and verify a dedicated
+  restricted execution target; no live run, profile changes or deployment
+  performed by this project. Separate bridge dependency environment.
