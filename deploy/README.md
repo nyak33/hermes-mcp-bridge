@@ -28,8 +28,10 @@ docker compose --env-file deploy/runtime/compose.env -f deploy/compose.yaml up -
 ```
 
 The controller container runs non-root, has no Docker socket, drops Linux
-capabilities and uses a read-only root filesystem. The database has no
-published port. Controller access is bound to the host loopback; do not
+capabilities and uses a read-only root filesystem. The database uses an internal network with no
+published port. The controller also uses a frontend bridge network solely
+for the loopback-published port; this network does not enforce outbound egress
+restrictions. Controller access is bound to the host loopback; do not
 publish it via a reverse proxy or tunnel. The generated grants are local
 test configuration, not production OAuth. Docker access itself is privileged
 on many installations; use only an already authorized test host.
