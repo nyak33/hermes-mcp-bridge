@@ -14,6 +14,7 @@ Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max
 Instruction = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=10000)]
 Evidence = Annotated[str, StringConstraints(max_length=2000)]
 LEASE_SECONDS = 60
+SERVER_STALE_SECONDS = 120
 
 
 @dataclass(frozen=True)
@@ -46,6 +47,9 @@ class ReportInput(ClaimInput):
 
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS servers (
+  server text PRIMARY KEY, enabled boolean NOT NULL DEFAULT TRUE, last_seen timestamptz
+);
 CREATE TABLE IF NOT EXISTS projects (
   server text NOT NULL, project text NOT NULL, PRIMARY KEY(server, project)
 );
@@ -94,6 +98,7 @@ def create_app(dsn: str, projects: list[tuple[str, str]],
     with connect() as db:
         db.execute(SCHEMA)
         for server, project in projects:
+            db.execute("INSERT INTO servers(server) VALUES (%s) ON CONFLICT DO NOTHING",(server,))
             db.execute("INSERT INTO projects VALUES (%s,%s) ON CONFLICT DO NOTHING",
                        (server, project))
 
@@ -119,11 +124,26 @@ def create_app(dsn: str, projects: list[tuple[str, str]],
             raise HTTPException(403, "Worker scope required")
         return p
 
-    def reconcile(db):
-        db.execute("UPDATE jobs SET state='expired' WHERE state='queued' AND deadline<=clock_timestamp()")
+    def reconcile(db, server=None):
+        scope = " AND server=%s" if server is not None else ""
+        args = (server,) if server is not None else ()
+        db.execute("UPDATE jobs SET state='expired' WHERE state='queued' AND deadline<=clock_timestamp()"+scope,args)
         db.execute("""UPDATE jobs SET state='uncertain'
                       WHERE state IN ('running','cancel_requested')
-                      AND (lease_until<=clock_timestamp() OR deadline<=clock_timestamp())""")
+                      AND (lease_until<=clock_timestamp() OR deadline<=clock_timestamp())"""+scope,args)
+
+    def touch_worker(db,p):
+        server = next(iter(p.scopes))[0]
+        row = db.execute("""UPDATE servers SET last_seen=clock_timestamp()
+                        WHERE server=%s AND enabled RETURNING server""",(server,)).fetchone()
+        if not row:
+            raise HTTPException(403,"Server enrollment disabled")
+        return server
+
+    def require_enabled(db,server):
+        row=db.execute("SELECT enabled FROM servers WHERE server=%s FOR SHARE",(server,)).fetchone()
+        if not row or not row["enabled"]:
+            raise HTTPException(409,"Server enrollment disabled")
 
     def scoped_row(db, p, job_id, lock=False):
         row = db.execute("SELECT * FROM jobs WHERE id=%s" + (" FOR UPDATE" if lock else ""),
@@ -151,11 +171,44 @@ def create_app(dsn: str, projects: list[tuple[str, str]],
     def list_projects(p: Annotated[Principal, Depends(owner)]):
         return [{"server": s, "project": j} for s, j in sorted(p.scopes)]
 
+    @app.get("/servers")
+    def list_servers(p: Annotated[Principal, Depends(owner)]):
+        with connect() as db:
+            rows=db.execute("""SELECT server,enabled,last_seen,
+                CASE WHEN NOT enabled THEN 'disabled'
+                     WHEN last_seen IS NULL OR last_seen<=clock_timestamp()-%s*interval '1 second'
+                     THEN 'offline' ELSE 'online' END AS status
+                FROM servers WHERE server=ANY(%s) ORDER BY server""",
+                (SERVER_STALE_SECONDS,sorted({s for s,_ in p.scopes}))).fetchall()
+            return {"servers":rows}
+
+    @app.post("/servers/{server}/disable")
+    def disable_server(server: Name,p: Annotated[Principal, Depends(owner)]):
+        if server not in {s for s,_ in p.scopes}:
+            raise HTTPException(403,"Full server scope required")
+        with connect() as db:
+            row=db.execute("SELECT * FROM servers WHERE server=%s FOR UPDATE",(server,)).fetchone()
+            projects=db.execute("SELECT project FROM projects WHERE server=%s",(server,)).fetchall()
+            if not row or not {(server,x["project"]) for x in projects}<=p.scopes:
+                raise HTTPException(403,"Full server scope required")
+            row=db.execute("UPDATE servers SET enabled=false WHERE server=%s RETURNING *",(server,)).fetchone()
+            # Existing executions may still be active remotely: don't report a cancellation.
+            db.execute("""UPDATE jobs SET state='uncertain' WHERE server=%s
+                        AND state IN ('running','cancel_requested')""",(server,))
+            return {**row,"status":"disabled"}
+
+    @app.post("/worker/heartbeat")
+    def server_heartbeat(p: Annotated[Principal, Depends(worker)]):
+        with connect() as db:
+            server=touch_worker(db,p)
+            return {"server":server,"status":"online"}
+
     @app.post("/jobs")
     def submit(body: JobInput, p: Annotated[Principal, Depends(owner)]):
         if (body.server, body.project) not in p.scopes:
             raise HTTPException(403, "Project not authorized")
         with connect() as db:
+            require_enabled(db,body.server)
             row = db.execute("""
                 INSERT INTO jobs (id,server,project,request_key,instruction,deadline_seconds,deadline)
                 VALUES (%s,%s,%s,%s,%s,%s,now()+%s*interval '1 second')
@@ -219,7 +272,8 @@ def create_app(dsn: str, projects: list[tuple[str, str]],
         server = next(iter(p.scopes))[0]
         project_ids = [project for _, project in p.scopes]
         with connect() as db:
-            reconcile(db)
+            touch_worker(db,p)
+            reconcile(db,server)
             # Serialize admissions by project, not merely by job. Separate
             # statements give the candidate query a fresh READ COMMITTED snapshot.
             locked_projects = db.execute(
@@ -253,7 +307,8 @@ def create_app(dsn: str, projects: list[tuple[str, str]],
     @app.post("/worker/{job_id}/heartbeat")
     def heartbeat(job_id: str, body: ClaimInput, p: Annotated[Principal, Depends(worker)]):
         with connect() as db:
-            reconcile(db)
+            server=touch_worker(db,p)
+            reconcile(db,server)
             row = active_claim(db, p, job_id, body.claim)
             row = db.execute("""UPDATE jobs SET
                       lease_until=LEAST(deadline,clock_timestamp()+%s*interval '1 second')
@@ -266,7 +321,8 @@ def create_app(dsn: str, projects: list[tuple[str, str]],
     @app.post("/worker/{job_id}/report")
     def report(job_id: str, body: ReportInput, p: Annotated[Principal, Depends(worker)]):
         with connect() as db:
-            reconcile(db)
+            server=touch_worker(db,p)
+            reconcile(db,server)
             row = active_claim(db, p, job_id, body.claim)
             if body.outcome == "cancelled" and row["state"] != "cancel_requested":
                 raise HTTPException(409, "Cancellation not requested")
