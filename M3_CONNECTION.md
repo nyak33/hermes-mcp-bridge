@@ -4,6 +4,7 @@ Status: local MCP protocol round-trip verified in CI; remote connection not conf
 
 ## Local verified interface
 Official Python MCP SDK 1.29.0, stdio entry point and in-memory protocol test:
+- list_servers (read-only scoped heartbeat status)
 - list_projects
 - submit_instruction (explicit stable request key and bounded deadline)
 - get_job
@@ -12,7 +13,7 @@ Official Python MCP SDK 1.29.0, stdio entry point and in-memory protocol test:
 - cancel_job (request, not confirmation that execution stopped)
 
 The MCP process forwards an explicit local owner credential to the loopback
-controller. Worker credentials, leases, sudo, approval and arbitrary shell tools
+controller. Server disable is an owner-admin API operation, not an MCP tool. Worker credentials, leases, sudo, approval and arbitrary shell tools
 are not exposed. This single-owner local harness MUST NOT be exposed directly
 as a remote shared server.
 
