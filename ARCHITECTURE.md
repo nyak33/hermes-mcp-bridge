@@ -1,5 +1,5 @@
 # Hermes MCP Bridge — Architecture
-Version: 0.1 | Status: agreed planning direction; implementation unverified | 2027-01-01
+Version: 0.2 | Status: agreed planning direction; implementation unverified | 2027-01-01
 
 [PRD.md](PRD.md) is authoritative for product requirements. [TECH_STACK.md](TECH_STACK.md) records proposed implementation choices. This document describes the operational design, not code or a database schema.
 
@@ -47,7 +47,7 @@ Bind every job and lookup to the authenticated owner, server and project. Use in
 
 ## 6. Implementation constraints
 
-Start with Python throughout and PostgreSQL-backed coordination; keep the worker/controller contract versioned and language-independent. Rust is a future candidate for the worker or restricted helper if measured deployment/resource constraints or security-review requirements justify the additional build and maintenance complexity. It is not a prerequisite for the MVP. Do not add a dedicated queue, dashboard or orchestration platform without a demonstrated need.
+Use Python throughout and PostgreSQL-backed coordination; keep the worker/controller contract versioned and language-independent. Rust is out of scope by owner decision to avoid unnecessary complexity. Do not introduce a second general-purpose implementation language without explicit approval of a revised technical direction. Do not add a dedicated queue, dashboard or orchestration platform without a demonstrated need.
 
 ## 7. Verification gates
 
