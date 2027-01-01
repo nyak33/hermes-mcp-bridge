@@ -1,0 +1,13 @@
+**
+!pyproject.toml
+!bridge/
+!bridge/*.py
+!deploy/
+!deploy/Dockerfile
+deploy/runtime/
+deploy/runtime/**
+upload/
+upload/**
+.git/
+**/__pycache__/
+**/*.pyc
