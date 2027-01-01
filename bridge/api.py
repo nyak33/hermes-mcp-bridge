@@ -1,11 +1,12 @@
 """M1 local-only instruction/report controller. No shell or Hermes access."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from hashlib import sha256
 from secrets import compare_digest, token_urlsafe
 from typing import Annotated, Literal
 from uuid import uuid4
 
 import psycopg
-from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
@@ -21,6 +22,12 @@ SERVER_STALE_SECONDS = 120
 class Principal:
     role: Literal["owner", "worker"]
     scopes: frozenset[tuple[str, str]]
+    enrollment_delegate: str | None = field(default=None, repr=False)
+    credential_hash: str | None = field(default=None, repr=False)
+
+
+def digest(token: str) -> str:
+    return sha256(token.encode('ascii')).hexdigest()
 
 
 class Input(BaseModel):
@@ -33,6 +40,18 @@ class JobInput(Input):
     request_key: Name
     instruction: Instruction
     deadline_seconds: int = Field(ge=1, le=3600)
+
+
+Slug = Annotated[str, StringConstraints(min_length=1, max_length=64, pattern=r'^[a-zA-Z0-9_-]+$')]
+
+
+class EnrollInput(Input):
+    server: Slug
+    projects: list[Slug] = Field(min_length=1, max_length=20)
+
+
+class RotateInput(Input):
+    reenable: bool = Field(default=False, strict=True)
 
 
 class ClaimInput(Input):
@@ -52,6 +71,16 @@ CREATE TABLE IF NOT EXISTS servers (
 );
 CREATE TABLE IF NOT EXISTS projects (
   server text NOT NULL, project text NOT NULL, PRIMARY KEY(server, project)
+);
+CREATE TABLE IF NOT EXISTS worker_credentials (
+  token_hash text PRIMARY KEY, server text NOT NULL REFERENCES servers(server),
+  project_ids text[] NOT NULL, revoked boolean NOT NULL DEFAULT false
+);
+CREATE INDEX IF NOT EXISTS worker_credentials_server_idx ON worker_credentials(server);
+CREATE TABLE IF NOT EXISTS owner_project_grants (
+  owner_hash text NOT NULL, server text NOT NULL, project text NOT NULL,
+  PRIMARY KEY(owner_hash,server,project),
+  FOREIGN KEY(server,project) REFERENCES projects(server,project)
 );
 CREATE TABLE IF NOT EXISTS jobs (
   id text PRIMARY KEY, server text NOT NULL, project text NOT NULL,
@@ -83,7 +112,7 @@ def create_app(dsn: str, projects: list[tuple[str, str]],
     """Construct a local prototype from explicit, externally provided configuration."""
     registered = set(projects)
     if not grants or any(
-        len(token) < 32 or not token.isascii()
+        not 32 <= len(token) <= 512 or not token.isascii()
         or p.role not in ("owner", "worker")
         or not p.scopes or not p.scopes <= registered
         or (p.role == "worker" and len({s for s, _ in p.scopes}) != 1)
@@ -91,6 +120,14 @@ def create_app(dsn: str, projects: list[tuple[str, str]],
     ):
         raise ValueError("Invalid explicit credentials or project scopes")
     grants = dict(grants)
+    for token,p in grants.items():
+        if p.enrollment_delegate is not None:
+            delegate = grants.get(p.enrollment_delegate)
+            if (p.role != "owner" or p.enrollment_delegate == token or not delegate
+                    or delegate.role != "owner" or delegate.enrollment_delegate is not None
+                    or p.scopes != delegate.scopes):
+                raise ValueError("Invalid dedicated enrollment administrator")
+
 
     def connect():
         return psycopg.connect(dsn, row_factory=dict_row)
@@ -102,16 +139,40 @@ def create_app(dsn: str, projects: list[tuple[str, str]],
             db.execute("INSERT INTO projects VALUES (%s,%s) ON CONFLICT DO NOTHING",
                        (server, project))
 
+        # Bootstrap configured worker credentials once per server. Never
+        # restore a revoked token from an old config after rotation/restart.
+        for server in sorted({s for s,_ in registered}):
+            db.execute("SELECT server FROM servers WHERE server=%s FOR UPDATE",(server,))
+            exists = db.execute("SELECT 1 FROM worker_credentials WHERE server=%s LIMIT 1",(server,)).fetchone()
+            if exists:
+                continue
+            for token,p in grants.items():
+                if p.role == "worker" and server in {s for s,_ in p.scopes}:
+                    db.execute("INSERT INTO worker_credentials(token_hash,server,project_ids) VALUES (%s,%s,%s)",
+                               (digest(token),server,sorted(j for _,j in p.scopes)))
+
     app = FastAPI(title="Hermes MCP Bridge M1 — local prototype",
                   docs_url=None, redoc_url=None, openapi_url=None)
 
     def authenticate(authorization: Annotated[str | None, Header()] = None) -> Principal:
         if authorization and authorization.startswith("Bearer "):
             given = authorization[7:]
-            if given.isascii():
-                for token, p in grants.items():
-                    if compare_digest(token, given):
-                        return p
+            if 32 <= len(given) <= 512 and given.isascii():
+                key = digest(given)
+                with connect() as db:
+                    for token,p in grants.items():
+                        if p.role == "owner" and compare_digest(token,given):
+                            delegated_key = digest(p.enrollment_delegate) if p.enrollment_delegate else key
+                            rows = db.execute("SELECT server,project FROM owner_project_grants WHERE owner_hash=%s",
+                                              (delegated_key,)).fetchall()
+                            scopes = p.scopes | frozenset((r["server"],r["project"]) for r in rows)
+                            return Principal("owner",scopes,p.enrollment_delegate,key)
+                    row = db.execute("SELECT * FROM worker_credentials WHERE token_hash=%s",(key,)).fetchone()
+                    if row:
+                        if row["revoked"]:
+                            raise HTTPException(403,"Worker credential revoked")
+                        return Principal("worker",frozenset((row["server"],j) for j in row["project_ids"]),
+                                         credential_hash=key)
         raise HTTPException(401, "Unauthorized")
 
     def owner(p: Annotated[Principal, Depends(authenticate)]):
@@ -138,6 +199,11 @@ def create_app(dsn: str, projects: list[tuple[str, str]],
                         WHERE server=%s AND enabled RETURNING server""",(server,)).fetchone()
         if not row:
             raise HTTPException(403,"Server enrollment disabled")
+        # Recheck after the server row lock: auth may have raced rotation.
+        credential = db.execute("SELECT 1 FROM worker_credentials WHERE token_hash=%s AND server=%s AND NOT revoked",
+                                (p.credential_hash,server)).fetchone()
+        if not credential:
+            raise HTTPException(403,"Worker credential revoked")
         return server
 
     def require_enabled(db,server):
@@ -192,10 +258,57 @@ def create_app(dsn: str, projects: list[tuple[str, str]],
             if not row or not {(server,x["project"]) for x in projects}<=p.scopes:
                 raise HTTPException(403,"Full server scope required")
             row=db.execute("UPDATE servers SET enabled=false WHERE server=%s RETURNING *",(server,)).fetchone()
+            db.execute("UPDATE worker_credentials SET revoked=true WHERE server=%s",(server,))
             # Existing executions may still be active remotely: don't report a cancellation.
             db.execute("""UPDATE jobs SET state='uncertain' WHERE server=%s
                         AND state IN ('running','cancel_requested')""",(server,))
             return {**row,"status":"disabled"}
+
+    def enrollment_admin(p: Annotated[Principal, Depends(owner)]):
+        if not p.enrollment_delegate:
+            raise HTTPException(403,"Dedicated enrollment administrator required")
+        return p
+
+    def issue_worker(db,server,projects):
+        token=token_urlsafe(32)
+        db.execute("INSERT INTO worker_credentials(token_hash,server,project_ids) VALUES (%s,%s,%s)",
+                   (digest(token),server,sorted(projects)))
+        return token
+
+    @app.post("/admin/servers/enroll",status_code=201)
+    def enroll(body: EnrollInput,response: Response,p: Annotated[Principal,Depends(enrollment_admin)]):
+        if len(set(body.projects)) != len(body.projects):
+            raise HTTPException(422,"Duplicate project")
+        with connect() as db:
+            inserted=db.execute("INSERT INTO servers(server) VALUES (%s) ON CONFLICT DO NOTHING RETURNING server",
+                                (body.server,)).fetchone()
+            if not inserted:
+                raise HTTPException(409,"Server already registered")
+            for project in body.projects:
+                db.execute("INSERT INTO projects VALUES (%s,%s)",(body.server,project))
+                db.execute("INSERT INTO owner_project_grants VALUES (%s,%s,%s)",
+                           (digest(p.enrollment_delegate),body.server,project))
+            token=issue_worker(db,body.server,body.projects)
+        response.headers["Cache-Control"]="no-store"
+        return {"server":body.server,"projects":sorted(body.projects),"worker_token":token}
+
+    @app.post("/admin/servers/{server}/rotate-worker")
+    def rotate(server: Name,body: RotateInput,response: Response,p: Annotated[Principal,Depends(enrollment_admin)]):
+        if server not in {s for s,_ in p.scopes}:
+            raise HTTPException(403,"Full server scope required")
+        with connect() as db:
+            row=db.execute("SELECT * FROM servers WHERE server=%s FOR UPDATE",(server,)).fetchone()
+            projects=db.execute("SELECT project FROM projects WHERE server=%s",(server,)).fetchall()
+            if not row or not {(server,x["project"]) for x in projects}<=p.scopes:
+                raise HTTPException(403,"Full server scope required")
+            if not row["enabled"] and not body.reenable:
+                raise HTTPException(409,"Explicit re-enable required")
+            db.execute("UPDATE worker_credentials SET revoked=true WHERE server=%s",(server,))
+            db.execute("UPDATE servers SET enabled=true,last_seen=NULL WHERE server=%s",(server,))
+            db.execute("UPDATE jobs SET state='uncertain' WHERE server=%s AND state IN ('running','cancel_requested')",(server,))
+            token=issue_worker(db,server,[x["project"] for x in projects])
+        response.headers["Cache-Control"]="no-store"
+        return {"server":server,"worker_token":token}
 
     @app.post("/worker/heartbeat")
     def server_heartbeat(p: Annotated[Principal, Depends(worker)]):
