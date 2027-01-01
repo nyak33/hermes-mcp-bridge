@@ -61,3 +61,29 @@ The controller serializes jobs per project. A project with an uncertain
 previous execution remains blocked pending reconciliation; other authorized
 projects can continue. A real reconciliation/approval flow is not enabled in
 this local prototype.
+
+## M3 local MCP tool interface
+
+The official MCP Python SDK 1.29 is pinned for the current prototype. Six
+tools are registered: list_projects, submit_instruction, get_job, get_report,
+list_project_jobs and cancel_job. They use the controller's existing scoped
+owner API. The history endpoint has a bounded cursor and the report tool
+labels worker output untrusted. No worker lease token, raw terminal,
+approval or sudo tool is exposed.
+
+For local stdio only, provide an authorized loopback controller URL in
+BRIDGE_CONTROLLER_URL and a scoped credential in BRIDGE_OWNER_TOKEN.
+Launch the process as:
+
+```sh
+uv run python -m bridge.mcp_tools
+```
+
+This is not a public MCP endpoint or an OAuth implementation. Do not share
+this single-owner stdio server between users or expose it through a tunnel.
+MCP SDK/client compatibility, remote OAuth and per-request identity mapping
+must be verified separately before enabling the real ChatGPT connection.
+
+The protocol tests use the SDK's connected in-memory client and server;
+the PostgreSQL round-trip test also exercises the actual controller and
+simulated worker. No actual Hermes dispatch is enabled.
