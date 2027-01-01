@@ -31,8 +31,10 @@ def test_readonly_capability_check_uses_local_bearer_and_no_content():
             "run_submission": True, "run_status": True,
             "run_events_sse": False, "run_stop": True, "run_cancel": False,
             "run_approval": True, "run_unknown_resolution": False,
-            "session_list": True,
-        }
+            "session_list": True, "approval_events": False,
+            "session_resources": False, "run_clarification": False,
+        },
+        "idempotency":{"supported":False,"durable":False,"retention_seconds":None},
     }
 
 
@@ -84,3 +86,45 @@ def test_errors_never_include_gateway_body_or_secret():
         probe("http://127.0.0.1:8642", "fake-test-secret",
               transport=httpx.MockTransport(lambda request: httpx.Response(401, text="secret payload")))
     assert "secret" not in str(exc.value)
+
+
+def test_installed_release_aliases_and_idempotency_metadata():
+    body = {**CAPS, "features": {
+        "run_submission": True, "run_status": True, "run_stop": True,
+        "run_approval_response": True, "approval_events": True,
+        "session_resources": True, "session_chat": True,
+        "runs_idempotency": {"supported": True, "durable": True,"retention_seconds":86400},
+    }}
+    result = probe("http://127.0.0.1:8642","fake-test-secret",
+                   transport=httpx.MockTransport(lambda _: httpx.Response(200,json=body)))
+    assert result["features"]["run_approval"] is True
+    assert result["features"]["session_list"] is True
+    assert result["features"]["approval_events"] is True
+    assert result["features"]["run_clarification"] is False
+    assert result["idempotency"] == {"supported":True,"durable":True,"retention_seconds":86400}
+
+
+def test_named_profile_route_explicit_no_default_fallback():
+    paths=[]
+    def handler(request):
+        paths.append(request.url.path)
+        return httpx.Response(401)
+    with pytest.raises(ProbeError):
+        probe("http://127.0.0.1:8642","fake-test-secret",profile="bridge-test",
+              transport=httpx.MockTransport(handler))
+    assert paths == ["/p/bridge-test/v1/capabilities"]
+
+
+@pytest.mark.parametrize("profile", ["../default", "a/b", "%2fdefault", "a?x=y", ""])
+def test_profile_route_validation_rejects_injection(profile):
+    with pytest.raises(ProbeError):
+        probe("http://127.0.0.1:8642","fake-test-secret",profile=profile,
+              transport=httpx.MockTransport(lambda _: pytest.fail("invalid profile sent")))
+
+
+def test_idempotency_not_assumed_for_malformed_flags():
+    body={**CAPS,"features":{**CAPS["features"],"runs_idempotency":{
+        "supported":"true","durable":True,"retention_seconds":True}}}
+    result=probe("http://127.0.0.1:8642","fake-test-secret",
+                 transport=httpx.MockTransport(lambda _:httpx.Response(200,json=body)))
+    assert result["idempotency"] == {"supported":False,"durable":False,"retention_seconds":None}
