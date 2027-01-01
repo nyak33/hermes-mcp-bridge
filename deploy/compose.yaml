@@ -41,12 +41,13 @@ services:
       timeout: 5s
       retries: 12
     restart: unless-stopped
-    networks: [backend]
+    networks: [frontend, backend]
 volumes:
   bridge_db:
 secrets:
   db_password:
     file: ./runtime/postgres_password
 networks:
+  frontend: {}
   backend:
     internal: true
