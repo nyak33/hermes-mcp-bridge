@@ -17,7 +17,7 @@ JOB_BODY = {
     "report": {"summary": "test only", "outcome": "succeeded",
                "evidence": ["simulated"], "verification": "not_verified"},
 }
-TOOLS = {"list_projects", "submit_instruction", "get_job", "get_report",
+TOOLS = {"list_servers", "list_projects", "submit_instruction", "get_job", "get_report",
          "list_project_jobs", "cancel_job"}
 
 
@@ -107,4 +107,21 @@ def test_mcp_invalid_job_path_refused_without_controller_access():
         async with create_connected_server_and_client_session(s) as c:
             result = await c.call_tool("get_job",{"job_id":"../../worker/claim"})
             assert result.isError
+    asyncio.run(exercise())
+
+
+def test_mcp_server_registry_readonly_no_revocation_tool():
+    def handler(request):
+        assert request.method=="GET"
+        assert request.url.path=="/servers"
+        return httpx.Response(200,json={"servers":[{"server":"s1","status":"online",
+                    "enabled":True,"last_seen":None,"token":"secret"}]})
+    async def exercise():
+        s=create_mcp("http://127.0.0.1:8000",TOKEN,transport=httpx.MockTransport(handler))
+        async with create_connected_server_and_client_session(s) as c:
+            result=await c.call_tool("list_servers",{})
+            assert result.structuredContent=={"servers":[{"server":"s1","status":"online","enabled":True,"last_seen":None}]}
+            listing=await c.list_tools()
+            assert not any("disable" in x.name for x in listing.tools)
+            assert next(x for x in listing.tools if x.name=="list_servers").annotations.readOnlyHint is True
     asyncio.run(exercise())
