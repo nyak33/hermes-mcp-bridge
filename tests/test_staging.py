@@ -17,8 +17,11 @@ def test_initialized_staging_files_are_private_and_distinct(tmp_path, capsys):
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
     owner = read_private_json(parent/"owner.json")
     worker = read_private_json(parent/"worker.json")
+    admin = read_private_json(parent/"admin.json")
     controller = read_private_json(parent/"controller.json")
-    assert owner["token"] != worker["token"]
+    assert len({owner["token"], worker["token"], admin["token"]}) == 3
+    assert controller["grants"][admin["token"]]["enrollment_delegate"] == owner["token"]
+    assert "enrollment_delegate" not in controller["grants"][owner["token"]]
     assert owner["url"] == worker["url"] == "http://127.0.0.1:8765"
     assert controller["grants"][owner["token"]]["role"] == "owner"
     assert controller["grants"][worker["token"]]["role"] == "worker"
