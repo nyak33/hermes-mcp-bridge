@@ -95,3 +95,27 @@ Review the draft PR and finish M1's operational demo/acceptance checks before me
   remote execution boundary. Next gate: authorize and verify a dedicated
   restricted execution target; no live run, profile changes or deployment
   performed by this project. Separate bridge dependency environment.
+
+## M4 disposable deployment package
+- Added owner-private no-overwrite configuration bootstrap, distinct owner,
+  worker and database credentials, non-root containerized controller, private
+  database network, loopback-only host port, health check, simulation worker
+  and stdio launcher. See [deploy/README.md](deploy/README.md).
+- Local non-database tests: 50 passed; Python compilation and YAML parsing pass.
+  Docker unavailable in local execution environment.
+- Initial Docker run 53126424481 started healthy containers but failed host
+  HTTP connection because the controller used only an internal Docker network.
+  Kept the database internal and added a frontend bridge for the controller
+  loopback port. The frontend does not enforce outbound egress restrictions.
+- Corrected Docker CI run 53126571287 completed successfully: fresh build,
+  generated private config, real loopback authorization and simulation,
+  complete down/up preserving volume, retrieved persisted report, disposable
+  cleanup. Evidence:
+  https://github.com/nyak33/hermes-mcp-bridge/actions/runs/53126571287
+- Full regression run 53126571290 at commit 7ea6f3cdc21b564de5312c3e2bd6d5cbf785bc11:
+  **64 passed, 2 warnings in 2.03s**. Evidence:
+  https://github.com/nyak33/hermes-mcp-bridge/actions/runs/53126571290
+- Real multi-host enrollment, independent backup/restore, production upgrade/
+  rollback, restricted live Hermes worker, remote OAuth and sudo remain
+  pending. No VPS or laptop accessed; no actual Hermes run or deployment to
+  owner infrastructure. The draft branch remains unmerged.
