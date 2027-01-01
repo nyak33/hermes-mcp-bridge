@@ -185,11 +185,28 @@ def create_app(dsn: str, projects: list[tuple[str, str]],
         project_ids = [project for _, project in p.scopes]
         with connect() as db:
             reconcile(db)
+            # Serialize admissions by project, not merely by job. Separate
+            # statements give the candidate query a fresh READ COMMITTED snapshot.
+            locked_projects = db.execute(
+                """
+                SELECT project FROM projects WHERE server=%s AND project=ANY(%s)
+                ORDER BY project FOR UPDATE SKIP LOCKED
+                """, (server, project_ids)
+            ).fetchall()
+            project_ids = [row["project"] for row in locked_projects]
+            if not project_ids:
+                return None
             row = db.execute("""
                 WITH candidate AS (
-                  SELECT id FROM jobs WHERE state='queued' AND deadline>clock_timestamp()
-                  AND server=%s AND project=ANY(%s)
-                  ORDER BY created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
+                  SELECT j.id FROM jobs j
+                  WHERE j.state='queued' AND j.deadline>clock_timestamp()
+                  AND j.server=%s AND j.project=ANY(%s)
+                  AND NOT EXISTS (
+                    SELECT 1 FROM jobs active
+                    WHERE active.server=j.server AND active.project=j.project
+                    AND active.state IN ('running','cancel_requested','uncertain')
+                  )
+                  ORDER BY j.created_at,j.id LIMIT 1 FOR UPDATE OF j SKIP LOCKED
                 )
                 UPDATE jobs SET state='running',claim=%s,
                   lease_until=LEAST(deadline,clock_timestamp()+%s*interval '1 second')
