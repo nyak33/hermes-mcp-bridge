@@ -1,5 +1,5 @@
 # M2 integration checkpoints
-Status: preflight foundation; no live Hermes run enabled.
+Status: preflight and mock-only run adapter implemented; no live Hermes run enabled.
 
 ## Live capability evidence required
 - Installed Hermes version and gateway interface; local-only bind and authenticated requests.
@@ -27,3 +27,21 @@ Map terminal results to an execution outcome, not independent verification. Unkn
 - Upstream currently documents /v1/capabilities and /v1/runs, status and stop controls. Version-specific availability and policy behavior must be tested on the installed system. Do not assume the current upstream API matches existing deployments.
 
 No real server information, secret or configuration is included.
+
+## Mock implementation checkpoint
+`bridge/hermes_runs.py` implements the proposed request/status/stop contract with
+a mandatory simulated HTTP transport. A real network transport is explicitly
+rejected. It requires distinct explicit session bindings and persists a
+job-specific admission identity before dispatch in an owner-private local
+SQLite file (Python standard library, no additional database service). The
+central database remains PostgreSQL. The local journal stores only identifiers,
+state and a payload hash, not raw instructions, credentials or gateway output.
+It prevents replay after ambiguous submission and blocks the project pending
+reconciliation; terminal outputs can be retrieved again from the simulated
+gateway while available.
+
+The gateway output is intentionally marked untrusted and unverified. Approval
+and clarification responses are not implemented. Stop is a request, not proof
+of cancellation. Real worker plumbing, gateway authentication, live capability
+and isolation tests, report redaction, reconciliation and durable transfer to
+the central controller are still required before enabling live transport.
