@@ -165,3 +165,37 @@ def test_report_bound_to_claim_and_worker(setup):
 def test_invalid_instruction_rejected(setup):
     c, _, _, _, owner, _, _, _ = setup
     assert submit(c, owner, text="  ").status_code == 422
+
+
+def test_same_project_cannot_run_two_jobs_at_once(setup):
+    c, _, _, _, owner, _, worker, _ = setup
+    first = submit(c, owner, key="a").json()["id"]
+    second = submit(c, owner, key="b").json()["id"]
+    with ThreadPoolExecutor(2) as pool:
+        responses = list(pool.map(lambda _: claim(c, worker).json(), range(2)))
+    claimed = [x for x in responses if x is not None]
+    assert len(claimed) == 1
+    assert claimed[0]["id"] in {first, second}
+    other = second if claimed[0]["id"] == first else first
+    assert status(c, owner, other).json()["state"] == "queued"
+    assert claim(c, worker).json() is None
+    active = claimed[0]
+    assert c.post(f"/worker/{active['id']}/report", headers=worker, json={
+        "claim": active["claim"], "outcome": "succeeded", "summary": "simulated",
+        "evidence": [], "verification": "not_verified"
+    }).status_code == 200
+    assert claim(c, worker).json()["id"] == other
+
+
+def test_uncertain_job_blocks_same_project_but_not_other_project(setup):
+    c, dsn, _, _, owner, _, worker, _ = setup
+    job = submit(c, owner, key="a").json()["id"]
+    assert claim(c, worker).json()["id"] == job
+    with psycopg.connect(dsn) as db:
+        db.execute("UPDATE jobs SET lease_until=now()-interval '1 second' WHERE id=%s", (job,))
+    pending = submit(c, owner, key="b").json()["id"]
+    unrelated = submit(c, owner, key="c", project="p2").json()["id"]
+    assert claim(c, worker).json()["id"] == unrelated
+    assert status(c, owner, job).json()["state"] == "uncertain"
+    assert status(c, owner, pending).json()["state"] == "queued"
+    assert claim(c, worker).json() is None
