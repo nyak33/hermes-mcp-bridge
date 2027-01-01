@@ -39,3 +39,25 @@ implementation. No credentials are stored in the repo; CI uses disposable
 test-only values.
 
 See [CURRENT_STATUS.md](CURRENT_STATUS.md) for verification and limitations.
+
+## M2 capability preflight (read-only)
+
+The new `bridge.hermes_probe` module checks the installed gateway's advertised
+capabilities through its authenticated local API. It accepts only literal
+loopback origins and never starts a run, calls sudo, forwards a credential,
+or returns raw gateway response contents. Use an authorized local environment
+where the existing API credential is already available as an environment
+variable; do not paste or commit its value.
+
+```sh
+uv run python -m bridge.hermes_probe --url http://127.0.0.1:8642
+```
+
+A positive response is only an advertised API capability check. It does not
+prove that workspace isolation, session routing, approval enforcement, or
+non-root execution is safe. No real Hermes integration is enabled.
+
+The controller serializes jobs per project. A project with an uncertain
+previous execution remains blocked pending reconciliation; other authorized
+projects can continue. A real reconciliation/approval flow is not enabled in
+this local prototype.
