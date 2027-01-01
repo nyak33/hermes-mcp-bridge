@@ -55,3 +55,25 @@ Review the draft PR and finish M1's operational demo/acceptance checks before me
 - Next: installed gateway read-only report, then test authorized non-root
   integration. Local MCP tool interface can be developed independently in
   the meantime. No laptop or VPS access used.
+
+## M3 local MCP checkpoint
+- Official Python MCP SDK 1.29.0 pinned; six scoped local tools registered. No
+  raw shell, worker identity, approval or sudo tools.
+- Added controller project history with bounded cursor pagination and server/
+  project authorization, supporting restart/fresh-chat task recovery.
+- Initial MCP test collection failed before the module existed. Two protocol
+  tests subsequently exposed missing structured output metadata; fixed by
+  declaring typed structured output.
+- Local tests (mock gateway, capability probe, SDK in-memory protocol):
+  **35 passed, 1 warning**; compilation passed.
+- GitHub Actions run 53124069249, commit 680faf07248fe8d700847f1999ede9dae4c9364b:
+  **49 passed, 2 warnings in 2.93s** (14 PostgreSQL integration, 11 probe,
+  16 mock adapter, 8 MCP protocol). This includes an actual SDK protocol
+  round-trip through the PostgreSQL controller and simulated worker,
+  cross-owner report denial, and history recovery in a fresh SDK session.
+  Evidence: https://github.com/nyak33/hermes-mcp-bridge/actions/runs/53124069249
+- The two warnings are from dependency/test client behavior, not failed tests.
+  This is not the actual ChatGPT client or a live Hermes gateway.
+- Next: live gateway capability check and remote OAuth/Streamable HTTP
+  integration; see [M3_CONNECTION.md](M3_CONNECTION.md). No public endpoint
+  or server changes were made.
