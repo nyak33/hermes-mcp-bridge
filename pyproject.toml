@@ -6,11 +6,11 @@ dependencies = [
   "fastapi==0.141.1",
   "pydantic==2.13.4",
   "psycopg[binary]==3.3.11",
+  "httpx==0.28.1",
 ]
 
 [dependency-groups]
 dev = [
-  "httpx==0.28.1",
   "pytest==9.2.0",
 ]
 local-postgres = ["pgserver==0.1.4"]
