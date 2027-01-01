@@ -287,3 +287,12 @@ def test_disabled_server_revokes_worker_access_and_survives_restart(setup):
     with TestClient(create_app(dsn,projects,grants)) as fresh:
         assert fresh.get("/servers",headers=owner).json()["servers"][0]["status"]=="disabled"
         assert claim(fresh,worker).status_code==403
+
+
+def test_partial_project_owner_cannot_disable_whole_server(setup):
+    _, dsn, projects, grants, _, _, worker, _ = setup
+    token=secrets.token_hex(32)
+    grants={**grants,token:Principal("owner",frozenset({("s1","p1")}))}
+    with TestClient(create_app(dsn,projects,grants)) as fresh:
+        assert fresh.post("/servers/s1/disable",headers={"Authorization":"Bearer "+token}).status_code==403
+        assert fresh.post("/worker/heartbeat",headers=worker).status_code==200
