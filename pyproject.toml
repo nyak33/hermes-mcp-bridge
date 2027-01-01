@@ -8,6 +8,7 @@ dependencies = [
   "psycopg[binary]==3.3.11",
   "httpx==0.28.1",
   "mcp==1.29.0",
+  "uvicorn==0.52.1",
 ]
 
 [dependency-groups]
