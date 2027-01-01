@@ -119,3 +119,26 @@ Review the draft PR and finish M1's operational demo/acceptance checks before me
   rollback, restricted live Hermes worker, remote OAuth and sudo remain
   pending. No VPS or laptop accessed; no actual Hermes run or deployment to
   owner infrastructure. The draft branch remains unmerged.
+
+## Restricted staging feasibility and server revocation checkpoint
+- Reviewed supplied feasibility report; current existing profile is not a
+  separate OS execution boundary or independently configured authenticated
+  staging endpoint. Separate restricted non-root identity/runtime and
+  one-time administrator setup are required for the preferred design.
+  See [deploy/HERMES_STAGING_BOUNDARY.md](deploy/HERMES_STAGING_BOUNDARY.md).
+  No private report details committed and no administrator changes made.
+- Added persistent server registry, scoped heartbeat/online/offline state,
+  owner-admin full-server-scope disable, denied worker calls/new jobs after
+  disable, and uncertainty marking for already active tasks. Disabled state
+  survives restart. No automatic re-enable or claim of remote process stop.
+  Read-only list_servers added to the MCP interface; disable is not an MCP tool.
+- Regression-first CI run 53127208988 reproduced absent server controls:
+  2 failed, 64 passed; MCP tool tests also initially reproduced missing registry.
+- Corrected GitHub run 53127431479, commit f16721f72332f4f063fc9185f87dc5390129852a:
+  **68 passed, 2 warnings in 3.47s**. Docker staging run 53127431625: success.
+  Evidence: https://github.com/nyak33/hermes-mcp-bridge/actions/runs/53127431479
+  and https://github.com/nyak33/hermes-mcp-bridge/actions/runs/53127431625.
+- Dynamic enrollment/credential rotation, actual multi-host connectivity, true
+  backup/restore, remote OAuth, live worker and sudo are not yet verified.
+  One-time approved admin setup remains a hard prerequisite to live Hermes
+  staging. No password request, sudo bypass, live call or VPS changes.
