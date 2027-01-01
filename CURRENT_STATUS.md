@@ -142,3 +142,22 @@ Review the draft PR and finish M1's operational demo/acceptance checks before me
   backup/restore, remote OAuth, live worker and sudo are not yet verified.
   One-time approved admin setup remains a hard prerequisite to live Hermes
   staging. No password request, sudo bypass, live call or VPS changes.
+
+
+## Dynamic enrollment and worker credential rotation checkpoint
+- Added a separate local enrollment administrator credential, one-time
+  worker token issuance, durable hashed worker credentials, designated-owner
+  dynamic project grants, and transactional revocation/rotation. Ordinary
+  MCP owner and worker credentials cannot enroll or rotate. Existing seed
+  config cannot reinstate revoked tokens on restart. Rotating active claims
+  marks them uncertain; disabled servers require explicit re-enable.
+- Test-first run 53129008777: 2 failed, 68 passed. Corrected branch commit
+  82113a7db6bf079e506293971e541ead34a53ceb: **70 passed, 2 warnings**
+  (3.52s), PostgreSQL/MCP CI run 53129192943; Docker staging smoke run
+  53129193042 succeeded. Local non-database tests: 51 passed, 2 warnings.
+  Evidence: https://github.com/nyak33/hermes-mcp-bridge/actions/runs/53129192943
+  and https://github.com/nyak33/hermes-mcp-bridge/actions/runs/53129193042.
+- See [deploy/ENROLLMENT.md](deploy/ENROLLMENT.md). This local simulation
+  API is not remote provisioning; no real VPS enrollment, actual Hermes
+  action, production credential distribution, OAuth, owner-key rotation,
+  backup/restore revocation reconciliation or sudo verified. Draft unmerged.
