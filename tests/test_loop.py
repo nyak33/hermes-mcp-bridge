@@ -199,3 +199,54 @@ def test_uncertain_job_blocks_same_project_but_not_other_project(setup):
     assert status(c, owner, job).json()["state"] == "uncertain"
     assert status(c, owner, pending).json()["state"] == "queued"
     assert claim(c, worker).json() is None
+
+
+def test_project_history_scoped_and_paginated(setup):
+    c, _, _, _, owner, other, worker, _ = setup
+    first = submit(c, owner, key="one").json()["id"]
+    assert run_once(c,worker)
+    second = submit(c, owner, key="two").json()["id"]
+    unrelated = submit(c, other, server="s2").json()["id"]
+    page = c.get("/jobs",headers=owner,params={"server":"s1","project":"p1","limit":1})
+    assert page.status_code == 200
+    assert [j["id"] for j in page.json()["jobs"]] == [second]
+    assert page.json()["next_cursor"] == second
+    rest = c.get("/jobs",headers=owner,params={"server":"s1","project":"p1",
+                                                 "limit":1,"before_id":second})
+    assert [j["id"] for j in rest.json()["jobs"]] == [first]
+    assert rest.json()["next_cursor"] is None
+    assert c.get("/jobs",headers=other,params={"server":"s1","project":"p1"}).status_code == 403
+    assert c.get("/jobs",headers=owner,params={"server":"s1","project":"p1",
+                                                "before_id":unrelated}).status_code == 404
+    assert c.get("/jobs",headers=owner,params={"server":"s1","project":"p1","limit":51}).status_code == 422
+
+
+def test_mcp_protocol_to_postgres_controller_and_simulated_worker(setup):
+    import asyncio
+    import httpx
+    from mcp.shared.memory import create_connected_server_and_client_session
+    from bridge.mcp_tools import create_mcp
+    c, dsn, projects, grants, owner, other, worker, _ = setup
+    app = create_app(dsn,projects,grants)
+    transport = httpx.ASGITransport(app=app)
+    async def exercise():
+        server = create_mcp("http://127.0.0.1:8000",owner["Authorization"][7:],transport=transport)
+        async with create_connected_server_and_client_session(server) as client:
+            result = await client.call_tool("submit_instruction",{
+                "server":"s1","project":"p1","request_key":"mcp-round-trip",
+                "instruction":"test service","deadline_seconds":300})
+            assert not result.isError
+            job = result.structuredContent["id"]
+            assert run_once(c,worker)
+            result = await client.call_tool("get_report",{"job_id":job})
+            assert result.structuredContent["report"]["evidence"] == ["simulated only; no external action"]
+        # New MCP client can recover historical job without knowing the old ID.
+        async with create_connected_server_and_client_session(server) as fresh:
+            history = await fresh.call_tool("list_project_jobs",{"server":"s1","project":"p1"})
+            assert history.structuredContent["jobs"][0]["id"] == job
+        # Another principal cannot retrieve the report.
+        foreign = create_mcp("http://127.0.0.1:8000",other["Authorization"][7:],transport=transport)
+        async with create_connected_server_and_client_session(foreign) as unauthorized:
+            result = await unauthorized.call_tool("get_report",{"job_id":job})
+            assert result.isError
+    asyncio.run(exercise())
