@@ -13,7 +13,7 @@ server enrollment/revocation UI, OAuth, MCP, actual Hermes and sudo are later.
 - All 10 integration tests collected after implementation.
 - Python compilation passed.
 - Actual PostgreSQL test run blocked in setup: the execution environment denies
-  AF_UNIX sockets (PermissionError). No database integration test has passed yet.
+  AF_UNIX sockets (PermissionError). No database integration test could run locally.
 - GitHub Actions run 53121757794, job 164498390252, commit 13e1b496ecb7d2fa3e7ac92716dc8421228bd399: PostgreSQL 16.16 service, **10 passed, 1 warning in 1.46s**; job conclusion success.
 - Evidence: https://github.com/nyak33/hermes-mcp-bridge/actions/runs/53121757794
 - The local socket limitation did not affect CI. The warning was a Starlette/httpx test-client deprecation; GitHub also warned about the Node runtime of the workflow actions. Neither blocked the test run.
