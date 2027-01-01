@@ -1,5 +1,5 @@
 # Technical Direction — proposed MVP
-Version: 0.1 | Status: recommended, to validate in prototype | 2027-01-01
+Version: 0.2 | Status: Python-first direction agreed; validate in prototype | 2027-01-01
 
 The product requirements in [PRD.md](PRD.md) take precedence. This document describes replaceable technical choices, not implementation code or a fixed schema.
 
@@ -21,11 +21,11 @@ The product requirements in [PRD.md](PRD.md) take precedence. This document desc
 ## Architecture direction
 One central controller and database; one lightweight worker per enrolled server. The controller exposes MCP tools and a separate authenticated worker interface. A worker pulls its assigned jobs, delegates to local Hermes, then posts normalized progress and reports. Durable job state supports leases, deduplication, cancellation, reconciliation of uncertain results and per-project isolation. Report evidence cannot authorize new actions.
 
-Use PostgreSQL transactional job claiming initially instead of adding another queue system. No Redis, Celery, Kafka, Kubernetes, React or separate AI model unless a measured need emerges. SQL and limited shell tooling supplement Python; avoid multiple general-purpose application languages.
+Use PostgreSQL transactional job claiming initially instead of adding another queue system. No Redis, Celery, Kafka, Kubernetes, React or separate AI model unless a measured need emerges. SQL and limited shell tooling supplement Python. Python is the sole general-purpose implementation language for the controller, worker and supporting services. Rust is out of scope; do not add a second language or toolchain without an explicit new decision.
 
 ## Alternatives
 - Node.js/TypeScript: good MCP ecosystem, especially if a rich web UI becomes essential; adds no decisive benefit for the current Python-oriented worker.
-- Go: attractive for a single-binary agent or very low resource usage; consider only after profiling a real bottleneck.
+- Go and Rust: not selected; a second language and toolchain would add unnecessary development, build and maintenance complexity for this project.
 - SQLite: suitable for isolated local tests, but PostgreSQL is the proposed shared production state store.
 - Managed database: acceptable if operations cost, data residency and backup requirements justify it; not mandatory.
 
