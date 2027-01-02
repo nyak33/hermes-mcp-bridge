@@ -161,3 +161,28 @@ Review the draft PR and finish M1's operational demo/acceptance checks before me
   API is not remote provisioning; no real VPS enrollment, actual Hermes
   action, production credential distribution, OAuth, owner-key rotation,
   backup/restore revocation reconciliation or sudo verified. Draft unmerged.
+
+
+## 2 January — privilege contract and logical recovery checkpoint
+- Reconciled the saved production plan with the verified GitHub baseline.
+  Added an offline, disconnected policy reference with exact elapsed 24-hour
+  grant expiry, scoped operation and target allowlist, five-minute proposed
+  high-risk approval window, exact request + grant binding, and consumed/
+  revoked state rejection. No authentication, ledger, execution or atomic
+  consumption implemented; normal MCP paths unchanged. See
+  [deploy/PRODUCTION_GATES.md](deploy/PRODUCTION_GATES.md).
+- Test-first local import failed before the module existed; then 24 policy
+  tests passed. Local non-database tests: 75 passed, 2 warnings, 5 subtests.
+- Full regression GitHub run 53304678839 at commit
+  aef94abb9738c0abf16f12372e06c3d3a36da746: **94 passed, 2 warnings,
+  5 subtests passed** in 3.10s.
+  https://github.com/nyak33/hermes-mcp-bridge/actions/runs/53304678839
+- Docker CI run 53304678889: passed fresh logical dump/restore into a
+  newly created disposable database volume, recovered simulated report and
+  dynamic project grant, rejected revoked seed/rotated credentials, accepted
+  replacement credential and processed another simulated job.
+  https://github.com/nyak33/hermes-mcp-bridge/actions/runs/53304678889
+- Not production backup protection: historical stale-snapshot revocation
+  reconciliation, encrypted offsite storage, live OAuth/OTP, durable
+  privilege ledger and live Hermes worker remain open. No VPS, real sudo,
+  production data or existing service changes; draft branch unmerged.
