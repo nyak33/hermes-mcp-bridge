@@ -22,6 +22,22 @@ jobs:
       - run: docker compose --env-file deploy/runtime/compose.env -f deploy/compose.yaml down
       - run: docker compose --env-file deploy/runtime/compose.env -f deploy/compose.yaml up -d --wait --wait-timeout 150
       - run: python -m deploy.smoke --phase recover
+      - run: python -m deploy.recovery_drill --phase prepare
+      - name: Snapshot and restore disposable database to a fresh volume
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_ACTIONS" = true
+          umask 077
+          compose=(docker compose --env-file deploy/runtime/compose.env -f deploy/compose.yaml)
+          "${compose[@]}" stop controller
+          "${compose[@]}" exec -T db pg_dump -U bridge -d bridge --format=custom > deploy/runtime/recovery.dump
+          test -s deploy/runtime/recovery.dump
+          "${compose[@]}" down -v
+          "${compose[@]}" up -d --wait --wait-timeout 150 db
+          "${compose[@]}" exec -T db pg_restore --exit-on-error -U bridge -d bridge < deploy/runtime/recovery.dump
+          "${compose[@]}" up -d --wait --wait-timeout 150
+      - run: python -m deploy.recovery_drill --phase restore
       - if: always()
         run: |
           if test -f deploy/runtime/compose.env; then
