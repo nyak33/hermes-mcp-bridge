@@ -1,0 +1,21 @@
+[project]
+name = "hermes-mcp-bridge"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+  "fastapi==0.141.1",
+  "pydantic==2.13.4",
+  "psycopg[binary]==3.3.11",
+  "httpx==0.28.1",
+  "mcp==1.29.0",
+  "uvicorn==0.52.1",
+]
+
+[dependency-groups]
+dev = [
+  "pytest==9.2.0",
+]
+local-postgres = ["pgserver==0.1.4"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

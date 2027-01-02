@@ -1,0 +1,35 @@
+name: Bridge PostgreSQL and MCP integration tests
+on:
+  pull_request:
+  push:
+    branches: [main, m1-prototype]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: bridge_test
+          POSTGRES_PASSWORD: disposable-test-only
+          POSTGRES_DB: bridge_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U bridge_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      BRIDGE_TEST_DSN: postgresql://bridge_test:disposable-test-only@127.0.0.1:5432/bridge_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install 'fastapi==0.141.1' 'pydantic==2.13.4' 'psycopg[binary]==3.3.11' 'httpx==0.28.1' 'pytest==9.2.0' 'mcp==1.29.0' 'uvicorn==0.52.1'
+      - run: python -m pytest -q
